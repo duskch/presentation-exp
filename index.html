@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mes présentations</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#111C2E">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Présentations">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icone-192.png"><link rel="apple-touch-icon" href="icone-192.png">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(90% 70% at 50% 30%,#243854,#111C2E 75%);color:#fff;font:17px/1.5 -apple-system,"Segoe UI",Inter,Arial,sans-serif}
+main{width:min(100%,380px);text-align:center;display:grid;gap:18px}
+img{width:88px;height:88px;border-radius:22px;margin:auto;box-shadow:0 0 0 1px #A88A56}
+h1{margin:0;font-size:30px;line-height:1.15}
+p{margin:0;color:#C3CAD6}
+form{display:grid;gap:14px;margin-top:8px}
+input{width:100%;min-height:54px;border-radius:14px;border:1px solid #A88A56;background:#0D1626;color:#fff;font:600 19px/1 inherit;font-size:19px;text-align:center;letter-spacing:.06em;padding:0 14px}
+button{min-height:54px;border:0;border-radius:999px;background:#D1A85C;color:#111C2E;font:700 17px/1 inherit;font-size:17px;cursor:pointer}
+input:focus-visible,button:focus-visible,button:hover{outline:3px solid #E4C68F;outline-offset:2px}
+#etat{min-height:26px;color:#E4C68F}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<img src="icone-192.png" alt="">
+<h1>Mes présentations</h1>
+<form id="f" hidden><p>Entrez le code une seule fois sur cet appareil.</p>
+<input id="code" type="text" aria-label="Code d'accès" placeholder="Code d'accès" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required><button>Ouvrir</button></form>
+<p id="etat" role="status"></p>
+</main>
+<script>
+const $=i=>document.getElementById(i),dire=t=>$('etat').textContent=t,octets=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const lire=k=>{try{return localStorage.getItem(k)}catch{}},ecrire=(k,v)=>{try{v===null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{}};
+let version,contenu;
+// Le contenu chiffré est gardé sur l'appareil et remplacé dès qu'une nouvelle version existe.
+async function charger(){
+  version=await(await fetch('version.json')).json();
+  let c=null;try{c=await caches.open('contenu')}catch{}
+  let r=await c?.match(version.fichier);
+  if(!r){
+    const x=await fetch(version.fichier);if(!x.ok)throw Error('reseau');
+    const lecteur=x.body.getReader(),bouts=[];let n=0;
+    for(;;){const {done,value}=await lecteur.read();if(done)break;bouts.push(value);n+=value.length;if($('f').hidden||$('f').dataset.attente)dire('Chargement… '+Math.min(99,Math.round(n/version.taille*100))+' %')}
+    const b=new Blob(bouts);if(b.size!==version.taille)throw Error('incomplet');
+    if(c)try{for(const k of await c.keys())await c.delete(k);await c.put(version.fichier,new Response(b))}catch{}
+    r=new Response(b);
+  }
+  return new Uint8Array(await r.arrayBuffer());
+}
+async function ouvrir(brute){
+  const cle=await crypto.subtle.importKey('raw',brute,'AES-GCM',false,['decrypt']),d=await contenu;
+  const clair=await crypto.subtle.decrypt({name:'AES-GCM',iv:d.slice(0,12)},cle,d.slice(12));
+  const html=await new Response(new Blob([clair]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  ecrire('cle',btoa(String.fromCharCode(...new Uint8Array(brute))));
+  const tete='<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icone-192.png"><link rel="apple-touch-icon" href="icone-192.png"><meta name="robots" content="noindex"><meta name="theme-color" content="#111C2E"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Présentations">';
+  document.open();document.write(html.replace('</title>',()=>'</title>'+tete));document.close();
+}
+const reseau=()=>dire("Connexion impossible. Vérifiez Internet, puis rechargez la page.");
+$('f').onsubmit=async e=>{
+  e.preventDefault();$('f').dataset.attente=1;dire('Ouverture…');
+  try{await contenu}catch{return reseau()}
+  dire('Ouverture…');
+  const m=await crypto.subtle.importKey('raw',new TextEncoder().encode($('code').value.toLowerCase().replace(/[^a-z0-9]/g,'')),'PBKDF2',false,['deriveBits']);
+  const brute=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:octets(version.sel),iterations:version.tours},m,256);
+  try{await ouvrir(brute)}catch(x){dire(x.name==='OperationError'?"Ce code n'est pas le bon.":"Ce navigateur est trop ancien. Mettez-le à jour, ou essayez Chrome.")}
+};
+navigator.serviceWorker?.register('sw.js').catch(()=>{});
+contenu=charger();contenu.catch(reseau);
+(async()=>{const k=lire('cle');if(k){dire('Ouverture…');try{await contenu}catch{return}try{return await ouvrir(octets(k))}catch{ecrire('cle',null);dire('')}}$('f').hidden=false;$('code').focus()})();
+</script>
+</body>
+</html>
