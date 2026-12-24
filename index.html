@@ -18,7 +18,8 @@ img{width:88px;height:88px;border-radius:22px;margin:auto;box-shadow:0 0 0 1px #
 h1{margin:0;font-size:30px;line-height:1.15}
 p{margin:0;color:#C3CAD6}
 form{display:grid;gap:14px;margin-top:8px}
-input{width:100%;min-height:54px;border-radius:14px;border:1px solid #A88A56;background:#0D1626;color:#fff;font:600 19px/1 inherit;font-size:19px;text-align:center;letter-spacing:.06em;padding:0 14px}
+input{width:100%;min-height:54px;border-radius:14px;border:1px solid #A88A56;background:#0D1626;color:#fff;font:600 19px/1 inherit;font-size:19px;text-align:left;padding:0 18px}
+a{color:#E4C68F;padding:10px;font-size:16px}
 button{min-height:54px;border:0;border-radius:999px;background:#D1A85C;color:#111C2E;font:700 17px/1 inherit;font-size:17px;cursor:pointer}
 input:focus-visible,button:focus-visible,button:hover{outline:3px solid #E4C68F;outline-offset:2px}
 #etat{min-height:26px;color:#E4C68F}
@@ -29,8 +30,11 @@ input:focus-visible,button:focus-visible,button:hover{outline:3px solid #E4C68F;
 <main>
 <img src="icone-192.png" alt="">
 <h1>Mes présentations</h1>
-<form id="f" hidden><p>Entrez le code une seule fois sur cet appareil.</p>
-<input id="code" type="text" aria-label="Code d'accès" placeholder="Code d'accès" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required><button>Ouvrir</button></form>
+<form id="f" hidden><p>Connectez-vous avec votre compte Apporteur d'affaires.</p>
+<input id="mail" type="email" name="email" aria-label="E-mail" placeholder="E-mail" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+<input id="mdp" type="password" name="password" aria-label="Mot de passe" placeholder="Mot de passe" autocomplete="current-password" required>
+<button>Se connecter</button>
+<a href="https://duskch.github.io/apporteur-affaires/#connexion" target="_blank" rel="noopener">Mot de passe oublié ?</a></form>
 <p id="etat" role="status"></p>
 </main>
 <script>
@@ -52,26 +56,53 @@ async function charger(){
   }
   return new Uint8Array(await r.arrayBuffer());
 }
-async function ouvrir(brute){
-  const cle=await crypto.subtle.importKey('raw',brute,'AES-GCM',false,['decrypt']),d=await contenu;
+// Connexion avec les comptes d'Apporteur d'affaires. La clé de lecture n'est remise qu'aux personnes autorisées.
+const BASE='https://gasbcltaaownmuaicvzx.supabase.co',CLE_PUBLIQUE='sb_publishable_P-fnnk0xv80AnT5XUgUctA_MAeaUXZK';
+const appel=async(chemin,corps,jeton)=>{
+  let r;try{r=await fetch(BASE+chemin,{method:'POST',headers:{apikey:CLE_PUBLIQUE,'Content-Type':'application/json',...(jeton?{Authorization:'Bearer '+jeton}:{})},body:JSON.stringify(corps)})}catch{throw Error('reseau')}
+  if(r.status>=500||r.status===429)throw Error(r.status===429?'attendre':'reseau');
+  const d=await r.json().catch(()=>null);
+  if(!r.ok)throw Object.assign(Error('refus'),{detail:d,statut:r.status});
+  return d;
+};
+const session=async(genre,corps)=>{const d=await appel('/auth/v1/token?grant_type='+genre,corps);ecrire('session',d.refresh_token);return d.access_token};
+const demanderCle=async jeton=>{const k=await appel('/rest/v1/rpc/cle_presentations',{},jeton);if(!k)throw Error('interdit');return k};
+const oublier=()=>{ecrire('cle',null);ecrire('session',null)};
+async function ouvrir(cle64){
+  const cle=await crypto.subtle.importKey('raw',octets(cle64),'AES-GCM',false,['decrypt']),d=await contenu;
   const clair=await crypto.subtle.decrypt({name:'AES-GCM',iv:d.slice(0,12)},cle,d.slice(12));
   const html=await new Response(new Blob([clair]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-  ecrire('cle',btoa(String.fromCharCode(...new Uint8Array(brute))));
+  ecrire('cle',cle64);
   const tete='<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icone-192.png"><link rel="apple-touch-icon" href="icone-192.png"><meta name="robots" content="noindex"><meta name="theme-color" content="#111C2E"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Présentations">';
   document.open();document.write(html.replace('</title>',()=>'</title>'+tete));document.close();
 }
 const reseau=()=>dire("Connexion impossible. Vérifiez Internet, puis rechargez la page.");
+const montrer=t=>{$('f').hidden=false;dire(t||'');$('mail').focus()};
 $('f').onsubmit=async e=>{
-  e.preventDefault();$('f').dataset.attente=1;dire('Ouverture…');
-  try{await contenu}catch{return reseau()}
-  dire('Ouverture…');
-  const m=await crypto.subtle.importKey('raw',new TextEncoder().encode($('code').value.toLowerCase().replace(/[^a-z0-9]/g,'')),'PBKDF2',false,['deriveBits']);
-  const brute=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:octets(version.sel),iterations:version.tours},m,256);
-  try{await ouvrir(brute)}catch(x){dire(x.name==='OperationError'?"Ce code n'est pas le bon.":"Ce navigateur est trop ancien. Mettez-le à jour, ou essayez Chrome.")}
+  e.preventDefault();const b=$('f').querySelector('button');if(b.disabled)return;b.disabled=true;$('f').dataset.attente=1;dire('Connexion…');
+  try{
+    const jeton=await session('password',{email:$('mail').value.trim(),password:$('mdp').value});
+    let k;try{k=await demanderCle(jeton)}catch(x){oublier();if(x.message==='refus')x.message=x.statut===404?'preparation':'interdit';throw x}
+    try{await contenu}catch{throw Error('reseau')}
+    dire('Ouverture…');await ouvrir(k);return;
+  }catch(x){
+    dire({refus:x.detail?.error_code==='email_not_confirmed'?"Confirmez d'abord votre e-mail : le lien est dans votre boîte de réception.":'E-mail ou mot de passe incorrect.',interdit:"Ce compte n'a pas accès aux présentations.",preparation:"L'accès n'est pas encore activé.",attendre:"Trop d'essais. Réessayez dans quelques minutes.",reseau:'Connexion impossible. Vérifiez Internet, puis réessayez.'}[x.message]||'Ouverture impossible. Mettez votre navigateur à jour, ou essayez Chrome.');
+  }
+  b.disabled=false;
 };
 navigator.serviceWorker?.register('sw.js').catch(()=>{});
 contenu=charger();contenu.catch(reseau);
-(async()=>{const k=lire('cle');if(k){dire('Ouverture…');try{await contenu}catch{return}try{return await ouvrir(octets(k))}catch{ecrire('cle',null);dire('')}}$('f').hidden=false;$('code').focus()})();
+(async()=>{
+  const suite=lire('session');let k=lire('cle');
+  if(!suite){oublier();return montrer()}
+  dire('Ouverture…');
+  // Avec Internet, l'accès est revérifié à chaque ouverture ; sans Internet, on garde le dernier accès.
+  try{k=await demanderCle(await session('refresh_token',{refresh_token:suite}))}
+  catch(x){if(x.message==='refus'||x.message==='interdit'){oublier();return montrer('Reconnectez-vous pour continuer.')}}
+  if(!k)return montrer();
+  try{await contenu}catch{return}
+  try{await ouvrir(k)}catch{oublier();montrer('Reconnectez-vous pour continuer.')}
+})();
 </script>
 </body>
 </html>
