@@ -30,11 +30,10 @@ input:focus-visible,button:focus-visible,button:hover{outline:3px solid #E4C68F;
 <main>
 <img src="icone-192.png" alt="">
 <h1>Mes présentations</h1>
-<form id="f" hidden><p>Connectez-vous avec votre compte Apporteur d'affaires.</p>
+<form id="f" hidden><p>Connectez-vous avec votre e-mail.</p>
 <input id="mail" type="email" name="email" aria-label="E-mail" placeholder="E-mail" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 <input id="mdp" type="password" name="password" aria-label="Mot de passe" placeholder="Mot de passe" autocomplete="current-password" required>
-<button>Se connecter</button>
-<a href="https://duskch.github.io/apporteur-affaires/#connexion" target="_blank" rel="noopener">Mot de passe oublié ?</a></form>
+<button>Se connecter</button></form>
 <p id="etat" role="status"></p>
 </main>
 <script>
@@ -56,18 +55,16 @@ async function charger(){
   }
   return new Uint8Array(await r.arrayBuffer());
 }
-// Connexion avec les comptes d'Apporteur d'affaires. La clé de lecture n'est remise qu'aux personnes autorisées.
+// La clé de lecture n'est remise qu'aux adresses autorisées, avec le bon mot de passe.
 const BASE='https://gasbcltaaownmuaicvzx.supabase.co',CLE_PUBLIQUE='sb_publishable_P-fnnk0xv80AnT5XUgUctA_MAeaUXZK';
-const appel=async(chemin,corps,jeton)=>{
-  let r;try{r=await fetch(BASE+chemin,{method:'POST',headers:{apikey:CLE_PUBLIQUE,'Content-Type':'application/json',...(jeton?{Authorization:'Bearer '+jeton}:{})},body:JSON.stringify(corps)})}catch{throw Error('reseau')}
-  if(r.status>=500||r.status===429)throw Error(r.status===429?'attendre':'reseau');
+const appel=async(fonction,corps)=>{
+  let r;try{r=await fetch(BASE+'/rest/v1/rpc/presentations_'+fonction,{method:'POST',headers:{apikey:CLE_PUBLIQUE,'Content-Type':'application/json'},body:JSON.stringify(corps)})}catch{throw Error('reseau')}
+  if(!r.ok)throw Error(r.status===404?'preparation':'reseau');
   const d=await r.json().catch(()=>null);
-  if(!r.ok)throw Object.assign(Error('refus'),{detail:d,statut:r.status});
+  if(d?.etat!=='ok')throw Error(d?.etat||'reseau');
   return d;
 };
-const session=async(genre,corps)=>{const d=await appel('/auth/v1/token?grant_type='+genre,corps);ecrire('session',d.refresh_token);return d.access_token};
-const demanderCle=async jeton=>{const k=await appel('/rest/v1/rpc/cle_presentations',{},jeton);if(!k)throw Error('interdit');return k};
-const oublier=()=>{ecrire('cle',null);ecrire('session',null)};
+const oublier=()=>{ecrire('cle',null);ecrire('jeton',null);ecrire('session',null)};
 async function ouvrir(cle64){
   const cle=await crypto.subtle.importKey('raw',octets(cle64),'AES-GCM',false,['decrypt']),d=await contenu;
   const clair=await crypto.subtle.decrypt({name:'AES-GCM',iv:d.slice(0,12)},cle,d.slice(12));
@@ -81,24 +78,23 @@ const montrer=t=>{$('f').hidden=false;dire(t||'');$('mail').focus()};
 $('f').onsubmit=async e=>{
   e.preventDefault();const b=$('f').querySelector('button');if(b.disabled)return;b.disabled=true;$('f').dataset.attente=1;dire('Connexion…');
   try{
-    const jeton=await session('password',{email:$('mail').value.trim(),password:$('mdp').value});
-    let k;try{k=await demanderCle(jeton)}catch(x){oublier();if(x.message==='refus')x.message=x.statut===404?'preparation':'interdit';throw x}
+    const d=await appel('entrer',{mail:$('mail').value,passe:$('mdp').value});ecrire('jeton',d.jeton);
     try{await contenu}catch{throw Error('reseau')}
-    dire('Ouverture…');await ouvrir(k);return;
+    dire('Ouverture…');await ouvrir(d.cle);return;
   }catch(x){
-    dire({refus:x.detail?.error_code==='email_not_confirmed'?"Confirmez d'abord votre e-mail : le lien est dans votre boîte de réception.":'E-mail ou mot de passe incorrect.',interdit:"Ce compte n'a pas accès aux présentations.",preparation:"L'accès n'est pas encore activé.",attendre:"Trop d'essais. Réessayez dans quelques minutes.",reseau:'Connexion impossible. Vérifiez Internet, puis réessayez.'}[x.message]||'Ouverture impossible. Mettez votre navigateur à jour, ou essayez Chrome.');
+    dire({refus:'E-mail ou mot de passe incorrect.',preparation:"L'accès n'est pas encore activé.",attendre:"Trop d'essais. Réessayez dans 15 minutes.",reseau:'Connexion impossible. Vérifiez Internet, puis réessayez.'}[x.message]||'Ouverture impossible. Mettez votre navigateur à jour, ou essayez Chrome.');
   }
   b.disabled=false;
 };
 navigator.serviceWorker?.register('sw.js').catch(()=>{});
 contenu=charger();contenu.catch(reseau);
 (async()=>{
-  const suite=lire('session');let k=lire('cle');
+  const suite=lire('jeton');let k=lire('cle');
   if(!suite){oublier();return montrer()}
   dire('Ouverture…');
   // Avec Internet, l'accès est revérifié à chaque ouverture ; sans Internet, on garde le dernier accès.
-  try{k=await demanderCle(await session('refresh_token',{refresh_token:suite}))}
-  catch(x){if(x.message==='refus'||x.message==='interdit'){oublier();return montrer('Reconnectez-vous pour continuer.')}}
+  try{k=(await appel('revenir',{appareil:suite})).cle}
+  catch(x){if(x.message==='refus'){oublier();return montrer('Reconnectez-vous pour continuer.')}}
   if(!k)return montrer();
   try{await contenu}catch{return}
   try{await ouvrir(k)}catch{oublier();montrer('Reconnectez-vous pour continuer.')}
